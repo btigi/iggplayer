@@ -4,16 +4,18 @@
 @using IggPlayer.Services
 @inject PlaylistService PlaylistSvc
 @inject PlayLogService PlayLog
+@inject IJSRuntime JS
 @rendermode InteractiveServer
 
 
-<div class="app-container">
+<div class="app-container playlist-page">
     <header class="app-header">
         <h1 class="page-heading">Playlist</h1>
         <div class="header-actions">
             @if (PlaylistSvc.Queue.Count > 0)
             {
                 <span class="track-count">@PlaylistSvc.Queue.Count tracks</span>
+                <button class="btn btn-scan" @onclick="ScrollToCurrent" disabled="@(PlaylistSvc.CurrentTrack is null)" title="Scroll to the current track">Current</button>
                 <button class="btn btn-scan" @onclick="ClearPlaylist">Clear All</button>
             }
         </div>
@@ -35,7 +37,7 @@
                 var track = PlaylistSvc.Queue[i];
                 var isCurrent = i == PlaylistSvc.CurrentIndex;
 
-                <div class="track-item @(isCurrent ? "active" : "")">
+                <div id="@(isCurrent ? "playlist-current" : null)" class="track-item @(isCurrent ? "active" : "")">
                     <button class="track-play-btn" @onclick="() => JumpTo(index, track)" title="Play this track">
                         <div class="track-play-icon">
                             @if (isCurrent)
@@ -76,9 +78,18 @@
 </div>
 
 @code {
+    private IJSObjectReference? _playlistJs;
+
     protected override void OnInitialized()
     {
         PlaylistSvc.OnChanged += OnPlaylistChanged;
+    }
+
+    private async Task ScrollToCurrent()
+    {
+        if (PlaylistSvc.CurrentTrack is null) return;
+        _playlistJs ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/playlist.js");
+        await _playlistJs.InvokeVoidAsync("scrollToCurrent");
     }
 
     private async Task JumpTo(int index, Track track)
@@ -112,5 +123,7 @@
     public void Dispose()
     {
         PlaylistSvc.OnChanged -= OnPlaylistChanged;
+        if (_playlistJs is not null)
+            _ = _playlistJs.DisposeAsync();
     }
 }

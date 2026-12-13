@@ -199,6 +199,25 @@ html, body {
     margin-bottom: 24px;
 }
 
+.app-container.playlist-page {
+    padding-top: 0;
+}
+
+.playlist-page > .app-header {
+    position: sticky;
+    top: var(--nav-height);
+    z-index: 40;
+    margin-left: -20px;
+    margin-right: -20px;
+    margin-bottom: 0;
+    padding: 24px 20px 16px;
+    background: var(--bg-primary);
+}
+
+.playlist-page > .track-list {
+    padding-top: 16px;
+}
+
 .page-heading {
     font-size: 1.4rem;
     font-weight: 700;
@@ -1300,6 +1319,12 @@ a.stats-highlight:hover h2 {
         flex-direction: column;
         align-items: flex-start;
         gap: 12px;
+    }
+
+    .playlist-page > .app-header {
+        margin-left: -12px;
+        margin-right: -12px;
+        padding: 16px 12px 12px;
     }
 
     .stats-metrics,
