@@ -55,6 +55,7 @@
         var stats = _stats!;
         var slices = PieSlices(stats.TopGenres);
         var decadeMax = stats.DecadeBreakdown.Count == 0 ? 1 : stats.DecadeBreakdown.Max(d => d.PlayCount);
+        var chart = BuildDurationChart(stats.DurationSeries);
 
         <section class="stats-metrics" aria-label="Summary">
             <div class="stats-metric">
@@ -73,6 +74,61 @@
                 <strong>@stats.UniqueArtists</strong>
                 <span>@(stats.UniqueArtists == 1 ? "artist" : "artists")</span>
             </div>
+        </section>
+
+        <section class="stats-bookends" aria-label="First and last plays">
+            @EdgePlay("First played", stats.FirstPlay)
+            @EdgePlay("Last played", stats.LastPlay)
+        </section>
+
+        <section class="stats-timeline" aria-label="Listening time">
+            <article class="stats-panel">
+                <div class="stats-chart-head">
+                    <h2>Listening time</h2>
+                    <div class="history-grain" role="group" aria-label="Group listening time by">
+                        <button type="button" class="history-grain-btn @(ActiveGrain == PlayBucketGrain.Day ? "active" : null)" aria-pressed="@(ActiveGrain == PlayBucketGrain.Day ? "true" : "false")" disabled="@_loading" @onclick="() => SetGrain(PlayBucketGrain.Day)">Day</button>
+                        <button type="button" class="history-grain-btn @(ActiveGrain == PlayBucketGrain.Week ? "active" : null)" aria-pressed="@(ActiveGrain == PlayBucketGrain.Week ? "true" : "false")" disabled="@_loading" @onclick="() => SetGrain(PlayBucketGrain.Week)">Week</button>
+                        <button type="button" class="history-grain-btn @(ActiveGrain == PlayBucketGrain.Month ? "active" : null)" aria-pressed="@(ActiveGrain == PlayBucketGrain.Month ? "true" : "false")" disabled="@_loading" @onclick="() => SetGrain(PlayBucketGrain.Month)">Month</button>
+                    </div>
+                </div>
+                <div class="history-line-wrap">
+                    <div class="history-line-scale" aria-hidden="true">
+                        <span>@chart.MaxLabel</span>
+                        @if (chart.ShowMid)
+                        {
+                            <span>@chart.MidLabel</span>
+                        }
+                        <span>0m</span>
+                    </div>
+                    <div class="history-line-body">
+                        <div class="stats-columns" role="img" aria-label="@chart.Aria">
+                            <div class="stats-columns-grid" aria-hidden="true">
+                                <span></span>
+                                @if (chart.ShowMid)
+                                {
+                                    <span></span>
+                                }
+                                <span></span>
+                            </div>
+                            @foreach (var bar in chart.Bars)
+                            {
+                                <div class="stats-columns-col" title="@bar.Tooltip">
+                                    @if (bar.HeightPercent > 0)
+                                    {
+                                        <div class="stats-columns-fill" style="height: @(bar.HeightPercent.ToString("0.##", CultureInfo.InvariantCulture))%"></div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                        <div class="history-line-axis">
+                            @foreach (var label in chart.Labels)
+                            {
+                                <span class="history-line-tick @label.Anchor" style="left: @(label.Percent.ToString("0.##", CultureInfo.InvariantCulture))%">@label.Text</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </article>
         </section>
 
         <section class="stats-highlights" aria-label="Highlights">
@@ -171,8 +227,11 @@
     private DateOnly _appliedFrom = new(DateTime.Today.Year, 1, 1);
     private DateOnly _appliedTo = DateOnly.FromDateTime(DateTime.Today);
     private ListeningStats? _stats;
+    private PlayBucketGrain? _grain;
     private bool _loading = true;
     private string? _error;
+
+    private PlayBucketGrain ActiveGrain => _grain ?? _stats?.DurationSeries.Grain ?? PlaySeries.DefaultGrain(_from, _to);
 
     private string RangeLabel => $"{_appliedFrom:MMM d, yyyy} – {_appliedTo:MMM d, yyyy}";
 
@@ -192,9 +251,7 @@
         _loading = true;
         try
         {
-            var start = _from.ToDateTime(TimeOnly.MinValue, DateTimeKind.Local).ToUniversalTime();
-            var end = _to.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Local).ToUniversalTime();
-            _stats = await PlayLog.GetListeningStatsAsync(start, end);
+            _stats = await PlayLog.GetListeningStatsAsync(_from, _to, grain: _grain);
             _appliedFrom = _from;
             _appliedTo = _to;
         }
@@ -207,6 +264,15 @@
         {
             _loading = false;
         }
+    }
+
+    private async Task SetGrain(PlayBucketGrain grain)
+    {
+        if (ActiveGrain == grain)
+            return;
+
+        _grain = grain;
+        await Generate();
     }
 
     private static List<StatItem> PieSlices(List<StatItem> genres)
@@ -257,6 +323,84 @@
 
     private static string PlayLabel(int count) => count == 1 ? "1 play" : $"{count} plays";
 
+    private static string FormatPlayedAt(DateTime local) => local.ToString("MMM d, yyyy · h:mm tt");
+
+    private static string GrainPhrase(PlayBucketGrain grain) => grain switch
+    {
+        PlayBucketGrain.Day => "day",
+        PlayBucketGrain.Week => "week",
+        PlayBucketGrain.Month => "month",
+        _ => "period"
+    };
+
+    private static string AxisLabel(PlayBucketGrain grain, PlayBucket bucket) => grain switch
+    {
+        PlayBucketGrain.Month => bucket.Start.ToString("MMM yyyy"),
+        _ => bucket.Start.ToString("MMM d")
+    };
+
+    private DurationChart BuildDurationChart(PlaySeries series)
+    {
+        var buckets = series.Buckets;
+        var count = buckets.Count;
+        var max = count == 0 ? 0L : buckets.Max(b => b.DurationMs);
+        var scale = Math.Max(max, 1L);
+        var bars = new List<DurationBar>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var duration = buckets[i].DurationMs;
+            bars.Add(new DurationBar
+            {
+                HeightPercent = duration <= 0 ? 0 : duration * 100d / scale,
+                Tooltip = $"{buckets[i].Label} – {FormatListenTime(duration)}"
+            });
+        }
+
+        var labels = new List<DurationLabel>();
+        if (count > 0)
+        {
+            var labelTarget = series.Grain == PlayBucketGrain.Month ? 5 : 6;
+            var indexes = LabelIndexes(count, Math.Min(labelTarget, count));
+            for (var n = 0; n < indexes.Count; n++)
+            {
+                var index = indexes[n];
+                labels.Add(new DurationLabel
+                {
+                    Percent = (index + 0.5) / count * 100d,
+                    Text = AxisLabel(series.Grain, buckets[index]),
+                    Anchor = n == 0 ? "start" : n == indexes.Count - 1 ? "end" : "middle"
+                });
+            }
+        }
+
+        var maxLabel = max <= 0 ? "0m" : FormatListenTime(max);
+        var midLabel = FormatListenTime(max / 2);
+        return new DurationChart
+        {
+            MaxLabel = maxLabel,
+            MidLabel = midLabel,
+            ShowMid = max > 0 && midLabel != maxLabel && midLabel != "0m",
+            Aria = $"Estimated listening time by {GrainPhrase(series.Grain)} from {_appliedFrom:MMM d, yyyy} to {_appliedTo:MMM d, yyyy}",
+            Bars = bars,
+            Labels = labels
+        };
+    }
+
+    private static List<int> LabelIndexes(int count, int target)
+    {
+        if (count <= target)
+            return Enumerable.Range(0, count).ToList();
+
+        var indexes = new List<int>(target);
+        for (var i = 0; i < target; i++)
+        {
+            var index = (int)Math.Round(i * (count - 1) / (double)(target - 1));
+            if (indexes.Count == 0 || indexes[^1] != index)
+                indexes.Add(index);
+        }
+        return indexes;
+    }
+
     private string HistoryHref(PlaySubjectKind kind, StatItem item) =>
         PlayHistoryLink.Href(
             kind,
@@ -264,6 +408,37 @@
             kind is PlaySubjectKind.Track or PlaySubjectKind.Album ? item.Subtitle : null,
             _appliedFrom,
             _appliedTo);
+
+    private RenderFragment EdgePlay(string label, BoundaryPlay? play) => builder =>
+    {
+        builder.OpenElement(0, play is null ? "article" : "a");
+        if (play is not null)
+            builder.AddAttribute(1, "href", PlayHistoryLink.Href(PlaySubjectKind.Track, play.Name, play.Artist, _appliedFrom, _appliedTo));
+        builder.AddAttribute(2, "class", "stats-highlight");
+
+        builder.OpenElement(3, "span");
+        builder.AddAttribute(4, "class", "stats-kicker");
+        builder.AddContent(5, label);
+        builder.CloseElement();
+
+        builder.OpenElement(6, "h2");
+        builder.AddContent(7, play?.Name ?? "—");
+        builder.CloseElement();
+
+        if (!string.IsNullOrEmpty(play?.Artist))
+        {
+            builder.OpenElement(8, "p");
+            builder.AddContent(9, play.Artist);
+            builder.CloseElement();
+        }
+
+        builder.OpenElement(10, "span");
+        builder.AddAttribute(11, "class", "stats-count");
+        builder.AddContent(12, play is null ? "No data" : FormatPlayedAt(play.PlayedAtLocal));
+        builder.CloseElement();
+
+        builder.CloseElement();
+    };
 
     private RenderFragment Highlight(string label, StatItem? item, PlaySubjectKind kind) => builder =>
     {
@@ -362,4 +537,27 @@
 
         builder.CloseElement();
     };
+
+    private sealed class DurationChart
+    {
+        public required string MaxLabel { get; init; }
+        public required string MidLabel { get; init; }
+        public bool ShowMid { get; init; }
+        public required string Aria { get; init; }
+        public required List<DurationBar> Bars { get; init; }
+        public required List<DurationLabel> Labels { get; init; }
+    }
+
+    private sealed class DurationBar
+    {
+        public double HeightPercent { get; init; }
+        public required string Tooltip { get; init; }
+    }
+
+    private sealed class DurationLabel
+    {
+        public double Percent { get; init; }
+        public required string Text { get; init; }
+        public required string Anchor { get; init; }
+    }
 }

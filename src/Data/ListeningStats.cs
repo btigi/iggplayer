@@ -7,6 +7,13 @@ public class StatItem
     public int PlayCount { get; init; }
 }
 
+public class BoundaryPlay
+{
+    public required string Name { get; init; }
+    public string? Artist { get; init; }
+    public DateTime PlayedAtLocal { get; init; }
+}
+
 public class ListeningStats
 {
     public int TotalPlays { get; init; }
@@ -14,6 +21,9 @@ public class ListeningStats
     public int UniqueTracks { get; init; }
     public int UniqueAlbums { get; init; }
     public int UniqueArtists { get; init; }
+    public BoundaryPlay? FirstPlay { get; init; }
+    public BoundaryPlay? LastPlay { get; init; }
+    public PlaySeries DurationSeries { get; init; } = new();
     public List<StatItem> TopTracks { get; init; } = [];
     public List<StatItem> TopAlbums { get; init; } = [];
     public List<StatItem> TopArtists { get; init; } = [];
@@ -49,6 +59,7 @@ public class PlayBucket
     public DateOnly Start { get; init; }
     public required string Label { get; init; }
     public int PlayCount { get; init; }
+    public long DurationMs { get; init; }
 }
 
 public class PlaySeries
