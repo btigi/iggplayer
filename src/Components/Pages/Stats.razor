@@ -76,10 +76,10 @@
         </section>
 
         <section class="stats-highlights" aria-label="Highlights">
-            @Highlight("Top track", stats.TopTracks.FirstOrDefault())
-            @Highlight("Top album", stats.TopAlbums.FirstOrDefault())
-            @Highlight("Top artist", stats.TopArtists.FirstOrDefault())
-            @Highlight("Top genre", stats.TopGenres.FirstOrDefault())
+            @Highlight("Top track", stats.TopTracks.FirstOrDefault(), PlaySubjectKind.Track)
+            @Highlight("Top album", stats.TopAlbums.FirstOrDefault(), PlaySubjectKind.Album)
+            @Highlight("Top artist", stats.TopArtists.FirstOrDefault(), PlaySubjectKind.Artist)
+            @Highlight("Top genre", stats.TopGenres.FirstOrDefault(), PlaySubjectKind.Genre)
         </section>
 
         <section class="stats-charts">
@@ -96,10 +96,23 @@
                         <ul class="stats-legend">
                             @for (var i = 0; i < slices.Count; i++)
                             {
+                                var slice = slices[i];
+                                var aggregated = stats.TopGenres.Count > 8 && i == slices.Count - 1 && slice.Name == "Other";
                                 <li>
-                                    <span class="stats-swatch" style="background: @ChartColors[i % ChartColors.Length]"></span>
-                                    <span class="stats-legend-name">@slices[i].Name</span>
-                                    <span class="stats-legend-count">@slices[i].PlayCount</span>
+                                    @if (aggregated)
+                                    {
+                                        <span class="stats-swatch" style="background: @ChartColors[i % ChartColors.Length]"></span>
+                                        <span class="stats-legend-name">@slice.Name</span>
+                                        <span class="stats-legend-count">@slice.PlayCount</span>
+                                    }
+                                    else
+                                    {
+                                        <a class="stats-legend-link" href="@HistoryHref(PlaySubjectKind.Genre, slice)">
+                                            <span class="stats-swatch" style="background: @ChartColors[i % ChartColors.Length]"></span>
+                                            <span class="stats-legend-name">@slice.Name</span>
+                                            <span class="stats-legend-count">@slice.PlayCount</span>
+                                        </a>
+                                    }
                                 </li>
                             }
                         </ul>
@@ -133,9 +146,9 @@
         </section>
 
         <section class="stats-lists">
-            @RankList("Tracks", stats.TopTracks)
-            @RankList("Albums", stats.TopAlbums)
-            @RankList("Artists", stats.TopArtists)
+            @RankList("Tracks", stats.TopTracks, PlaySubjectKind.Track)
+            @RankList("Albums", stats.TopAlbums, PlaySubjectKind.Album)
+            @RankList("Artists", stats.TopArtists, PlaySubjectKind.Artist)
         </section>
     }
 </div>
@@ -244,36 +257,46 @@
 
     private static string PlayLabel(int count) => count == 1 ? "1 play" : $"{count} plays";
 
-    private RenderFragment Highlight(string label, StatItem? item) => builder =>
-    {
-        builder.OpenElement(0, "article");
-        builder.AddAttribute(1, "class", "stats-highlight");
+    private string HistoryHref(PlaySubjectKind kind, StatItem item) =>
+        PlayHistoryLink.Href(
+            kind,
+            item.Name,
+            kind is PlaySubjectKind.Track or PlaySubjectKind.Album ? item.Subtitle : null,
+            _appliedFrom,
+            _appliedTo);
 
-        builder.OpenElement(2, "span");
-        builder.AddAttribute(3, "class", "stats-kicker");
-        builder.AddContent(4, label);
+    private RenderFragment Highlight(string label, StatItem? item, PlaySubjectKind kind) => builder =>
+    {
+        builder.OpenElement(0, item is null ? "article" : "a");
+        if (item is not null)
+            builder.AddAttribute(1, "href", HistoryHref(kind, item));
+        builder.AddAttribute(2, "class", "stats-highlight");
+
+        builder.OpenElement(3, "span");
+        builder.AddAttribute(4, "class", "stats-kicker");
+        builder.AddContent(5, label);
         builder.CloseElement();
 
-        builder.OpenElement(5, "h2");
-        builder.AddContent(6, item?.Name ?? "—");
+        builder.OpenElement(6, "h2");
+        builder.AddContent(7, item?.Name ?? "—");
         builder.CloseElement();
 
         if (!string.IsNullOrEmpty(item?.Subtitle))
         {
-            builder.OpenElement(7, "p");
-            builder.AddContent(8, item.Subtitle);
+            builder.OpenElement(8, "p");
+            builder.AddContent(9, item.Subtitle);
             builder.CloseElement();
         }
 
-        builder.OpenElement(9, "span");
-        builder.AddAttribute(10, "class", "stats-count");
-        builder.AddContent(11, item is null ? "No data" : PlayLabel(item.PlayCount));
+        builder.OpenElement(10, "span");
+        builder.AddAttribute(11, "class", "stats-count");
+        builder.AddContent(12, item is null ? "No data" : PlayLabel(item.PlayCount));
         builder.CloseElement();
 
         builder.CloseElement();
     };
 
-    private RenderFragment RankList(string title, List<StatItem> items) => builder =>
+    private RenderFragment RankList(string title, List<StatItem> items, PlaySubjectKind kind) => builder =>
     {
         builder.OpenElement(0, "article");
         builder.AddAttribute(1, "class", "stats-panel");
@@ -299,34 +322,39 @@
                 var seq = 20 + i * 20;
                 builder.OpenElement(seq, "li");
 
-                builder.OpenElement(seq + 1, "span");
-                builder.AddAttribute(seq + 2, "class", "stats-rank-num");
-                builder.AddContent(seq + 3, i + 1);
-                builder.CloseElement();
+                builder.OpenElement(seq + 1, "a");
+                builder.AddAttribute(seq + 2, "class", "stats-rank-link");
+                builder.AddAttribute(seq + 3, "href", HistoryHref(kind, item));
 
                 builder.OpenElement(seq + 4, "span");
-                builder.AddAttribute(seq + 5, "class", "stats-rank-text");
+                builder.AddAttribute(seq + 5, "class", "stats-rank-num");
+                builder.AddContent(seq + 6, i + 1);
+                builder.CloseElement();
 
-                builder.OpenElement(seq + 6, "span");
-                builder.AddAttribute(seq + 7, "class", "stats-rank-name");
-                builder.AddContent(seq + 8, item.Name);
+                builder.OpenElement(seq + 7, "span");
+                builder.AddAttribute(seq + 8, "class", "stats-rank-text");
+
+                builder.OpenElement(seq + 9, "span");
+                builder.AddAttribute(seq + 10, "class", "stats-rank-name");
+                builder.AddContent(seq + 11, item.Name);
                 builder.CloseElement();
 
                 if (!string.IsNullOrEmpty(item.Subtitle))
                 {
-                    builder.OpenElement(seq + 9, "span");
-                    builder.AddAttribute(seq + 10, "class", "stats-rank-sub");
-                    builder.AddContent(seq + 11, item.Subtitle);
+                    builder.OpenElement(seq + 12, "span");
+                    builder.AddAttribute(seq + 13, "class", "stats-rank-sub");
+                    builder.AddContent(seq + 14, item.Subtitle);
                     builder.CloseElement();
                 }
 
                 builder.CloseElement();
 
-                builder.OpenElement(seq + 12, "span");
-                builder.AddAttribute(seq + 13, "class", "stats-rank-count");
-                builder.AddContent(seq + 14, item.PlayCount);
+                builder.OpenElement(seq + 15, "span");
+                builder.AddAttribute(seq + 16, "class", "stats-rank-count");
+                builder.AddContent(seq + 17, item.PlayCount);
                 builder.CloseElement();
 
+                builder.CloseElement();
                 builder.CloseElement();
             }
             builder.CloseElement();

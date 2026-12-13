@@ -1,5 +1,6 @@
 @page "/artists"
 @implements IDisposable
+@using IggPlayer.Data
 @using IggPlayer.Services
 @inject MusicService MusicService
 @inject PlaylistService Playlist
@@ -75,6 +76,11 @@
                                 <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
                             </svg>
                         </button>
+                        <a class="library-action-btn" href="@PlayHistoryLink.Href(PlaySubjectKind.Artist, artist)" title="Play history">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M4 19V5M4 19h16"/><path d="M8 16v-5M12 16V8M16 16v-3"/>
+                            </svg>
+                        </a>
                         <button type="button" class="library-action-btn" @onclick="() => AddArtistToPlaylist(artist)" title="Add artist to playlist">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/><path d="M19 3v6M16 6h6"/>

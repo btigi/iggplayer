@@ -1,3 +1,4 @@
+using System.Globalization;
 using IggPlayer.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -125,6 +126,171 @@ public class PlayLogService
             TopGenres = genres,
             DecadeBreakdown = DecadeBuckets(entries)
         };
+    }
+
+    public async Task<PlaySeries> GetPlaySeriesAsync(
+        PlaySubjectKind kind,
+        string name,
+        string? artist,
+        DateOnly from,
+        DateOnly to,
+        PlayBucketGrain? grain = null)
+    {
+        if (from > to || Clean(name) is null)
+            return new PlaySeries();
+
+        var start = from.ToDateTime(TimeOnly.MinValue, DateTimeKind.Local).ToUniversalTime().ToString("o");
+        var end = to.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Local).ToUniversalTime().ToString("o");
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var rows = await db.PlayHistory
+            .Where(e => string.Compare(e.PlayedAt, start) >= 0 && string.Compare(e.PlayedAt, end) < 0)
+            .Select(e => new { e.Title, e.Artist, e.Album, e.Genre, e.Year, e.FileName, e.PlayedAt })
+            .ToListAsync();
+
+        var dates = new List<DateOnly>(rows.Count);
+        foreach (var row in rows)
+        {
+            var entry = new PlayRow(row.Title, row.Artist, row.Album, row.Genre, row.Year, row.FileName, null);
+            if (!MatchesSubject(kind, name, artist, entry))
+                continue;
+            if (LocalPlayDate(row.PlayedAt) is DateOnly day && day >= from && day <= to)
+                dates.Add(day);
+        }
+
+        return BuildSeries(from, to, dates, grain);
+    }
+
+    private static bool MatchesSubject(PlaySubjectKind kind, string name, string? artist, PlayRow row)
+    {
+        var wanted = Clean(name);
+        if (wanted is null)
+            return false;
+
+        return kind switch
+        {
+            PlaySubjectKind.Track => string.Equals(
+                TrackKey(row),
+                $"{wanted}\u001f{Clean(artist) ?? ""}",
+                StringComparison.OrdinalIgnoreCase),
+            PlaySubjectKind.Album => string.Equals(
+                AlbumKey(row),
+                $"{wanted}\u001f{Clean(artist) ?? ""}",
+                StringComparison.OrdinalIgnoreCase),
+            PlaySubjectKind.Artist => string.Equals(Clean(row.Artist), wanted, StringComparison.OrdinalIgnoreCase),
+            PlaySubjectKind.Genre => string.Equals(Clean(row.Genre), wanted, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    private static DateOnly? LocalPlayDate(string playedAt)
+    {
+        if (!DateTime.TryParse(playedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            return null;
+
+        var local = parsed.Kind switch
+        {
+            DateTimeKind.Local => parsed,
+            DateTimeKind.Utc => parsed.ToLocalTime(),
+            _ => DateTime.SpecifyKind(parsed, DateTimeKind.Utc).ToLocalTime()
+        };
+        return DateOnly.FromDateTime(local);
+    }
+
+    private static PlaySeries BuildSeries(DateOnly from, DateOnly to, List<DateOnly> dates, PlayBucketGrain? grain)
+    {
+        var resolved = grain ?? PlaySeries.DefaultGrain(from, to);
+        var buckets = resolved switch
+        {
+            PlayBucketGrain.Day => DayBuckets(from, to, dates),
+            PlayBucketGrain.Week => WeekBuckets(from, to, dates),
+            _ => MonthBuckets(from, to, dates)
+        };
+
+        return new PlaySeries
+        {
+            TotalPlays = dates.Count,
+            Grain = resolved,
+            Buckets = buckets
+        };
+    }
+
+    private static List<PlayBucket> DayBuckets(DateOnly from, DateOnly to, List<DateOnly> dates)
+    {
+        var counts = dates.GroupBy(d => d).ToDictionary(g => g.Key, g => g.Count());
+        var buckets = new List<PlayBucket>(to.DayNumber - from.DayNumber + 1);
+        for (var day = from; day <= to; day = day.AddDays(1))
+        {
+            counts.TryGetValue(day, out var count);
+            buckets.Add(new PlayBucket
+            {
+                Start = day,
+                Label = day.ToString("MMM d, yyyy"),
+                PlayCount = count
+            });
+        }
+        return buckets;
+    }
+
+    private static List<PlayBucket> WeekBuckets(DateOnly from, DateOnly to, List<DateOnly> dates)
+    {
+        var firstDay = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+        var start = StartOfWeek(from, firstDay);
+        var end = StartOfWeek(to, firstDay);
+        var counts = dates.GroupBy(d => StartOfWeek(d, firstDay)).ToDictionary(g => g.Key, g => g.Count());
+        var buckets = new List<PlayBucket>();
+        for (var week = start; week <= end; week = week.AddDays(7))
+        {
+            var weekEnd = week.AddDays(6);
+            var labelStart = week < from ? from : week;
+            var labelEnd = weekEnd > to ? to : weekEnd;
+            counts.TryGetValue(week, out var count);
+            buckets.Add(new PlayBucket
+            {
+                Start = week,
+                Label = RangeLabel(labelStart, labelEnd),
+                PlayCount = count
+            });
+        }
+        return buckets;
+    }
+
+    private static List<PlayBucket> MonthBuckets(DateOnly from, DateOnly to, List<DateOnly> dates)
+    {
+        var start = new DateOnly(from.Year, from.Month, 1);
+        var end = new DateOnly(to.Year, to.Month, 1);
+        var counts = dates.GroupBy(d => new DateOnly(d.Year, d.Month, 1)).ToDictionary(g => g.Key, g => g.Count());
+        var buckets = new List<PlayBucket>();
+        for (var month = start; month <= end; month = month.AddMonths(1))
+        {
+            var monthEnd = month.AddMonths(1).AddDays(-1);
+            var labelStart = month < from ? from : month;
+            var labelEnd = monthEnd > to ? to : monthEnd;
+            var fullMonth = labelStart == month && labelEnd == monthEnd;
+            counts.TryGetValue(month, out var count);
+            buckets.Add(new PlayBucket
+            {
+                Start = month,
+                Label = fullMonth ? month.ToString("MMMM yyyy") : RangeLabel(labelStart, labelEnd),
+                PlayCount = count
+            });
+        }
+        return buckets;
+    }
+
+    private static DateOnly StartOfWeek(DateOnly date, DayOfWeek firstDay)
+    {
+        var diff = ((int)date.DayOfWeek - (int)firstDay + 7) % 7;
+        return date.AddDays(-diff);
+    }
+
+    private static string RangeLabel(DateOnly start, DateOnly end)
+    {
+        if (start == end)
+            return start.ToString("MMM d, yyyy");
+        if (start.Year == end.Year)
+            return $"{start:MMM d} – {end:MMM d, yyyy}";
+        return $"{start:MMM d, yyyy} – {end:MMM d, yyyy}";
     }
 
     private sealed record PlayRow(

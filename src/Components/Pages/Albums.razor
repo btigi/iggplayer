@@ -84,6 +84,11 @@
                                 <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
                             </svg>
                         </button>
+                        <a class="library-action-btn" href="@PlayHistoryLink.Href(PlaySubjectKind.Album, album.Name, album.Artist)" title="Play history">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M4 19V5M4 19h16"/><path d="M8 16v-5M12 16V8M16 16v-3"/>
+                            </svg>
+                        </a>
                         <button type="button" class="library-action-btn" @onclick="() => AddAlbumToPlaylist(album)" title="Add album to playlist">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/><path d="M19 3v6M16 6h6"/>

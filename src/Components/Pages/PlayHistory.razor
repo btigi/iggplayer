@@ -1,0 +1,415 @@
+@page "/stats/history"
+@using System.Globalization
+@using IggPlayer.Data
+@using IggPlayer.Services
+@inject PlayLogService PlayLog
+@rendermode InteractiveServer
+
+<div class="app-container stats-page">
+    @if (!HasSubject)
+    {
+        <header class="app-header">
+            <h1 class="page-heading">Play history</h1>
+        </header>
+        <div class="empty-state">
+            <p>Choose a track, artist, album, or genre from Stats or the library.</p>
+        </div>
+    }
+    else
+    {
+        <header class="app-header">
+            <div class="history-heading">
+                <h1 class="page-heading">@SubjectName</h1>
+                <p class="history-subtitle">@SubjectSubtitle</p>
+            </div>
+            @if (_series is { TotalPlays: > 0 })
+            {
+                <div class="header-actions">
+                    <span class="track-count">@RangeLabel</span>
+                </div>
+            }
+        </header>
+
+        <form class="stats-range" @onsubmit="Generate">
+            <label class="stats-field">
+                <span>From</span>
+                <input type="date" @bind="_from" />
+            </label>
+            <label class="stats-field">
+                <span>To</span>
+                <input type="date" @bind="_to" />
+            </label>
+            <div class="history-grain" role="group" aria-label="Group plays by">
+                <button type="button" class="history-grain-btn @(ActiveGrain == PlayBucketGrain.Day ? "active" : null)" aria-pressed="@(ActiveGrain == PlayBucketGrain.Day ? "true" : "false")" disabled="@_loading" @onclick="() => SetGrain(PlayBucketGrain.Day)">Day</button>
+                <button type="button" class="history-grain-btn @(ActiveGrain == PlayBucketGrain.Week ? "active" : null)" aria-pressed="@(ActiveGrain == PlayBucketGrain.Week ? "true" : "false")" disabled="@_loading" @onclick="() => SetGrain(PlayBucketGrain.Week)">Week</button>
+                <button type="button" class="history-grain-btn @(ActiveGrain == PlayBucketGrain.Month ? "active" : null)" aria-pressed="@(ActiveGrain == PlayBucketGrain.Month ? "true" : "false")" disabled="@_loading" @onclick="() => SetGrain(PlayBucketGrain.Month)">Month</button>
+            </div>
+            <button type="submit" class="btn-scan" disabled="@_loading">
+                @if (_loading)
+                {
+                    <span class="spinner"></span>
+                }
+                Generate
+            </button>
+        </form>
+
+        @if (_error is not null)
+        {
+            <div class="empty-state">
+                <p>@_error</p>
+            </div>
+        }
+        else if (_loading && _series is null)
+        {
+            <div class="loading">Loading...</div>
+        }
+        else if (_series is null || _series.TotalPlays == 0)
+        {
+            <div class="empty-state">
+                <p>No plays between <strong>@RangeLabel</strong>.</p>
+            </div>
+        }
+        else
+        {
+            var series = _series!;
+            var chart = BuildChart(series);
+
+            <section class="stats-metrics history-metrics" aria-label="Summary">
+                <div class="stats-metric">
+                    <strong>@series.TotalPlays</strong>
+                    <span>@(series.TotalPlays == 1 ? "play" : "plays")</span>
+                </div>
+            </section>
+
+            <article class="stats-panel history-chart-panel">
+                <h2>Plays over time</h2>
+                <div class="history-line-wrap">
+                    <div class="history-line-scale" aria-hidden="true">
+                        <span>@chart.Max</span>
+                        @if (chart.Max >= 2)
+                        {
+                            <span>@chart.MidLabel</span>
+                        }
+                        <span>0</span>
+                    </div>
+                    <div class="history-line-body">
+                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="@chart.Aria">
+                            <line class="history-grid" x1="0" y1="@chart.MaxY" x2="100" y2="@chart.MaxY" />
+                            @if (chart.Max >= 2)
+                            {
+                                <line class="history-grid" x1="0" y1="@chart.MidY" x2="100" y2="@chart.MidY" />
+                            }
+                            <line class="history-grid" x1="0" y1="@chart.ZeroY" x2="100" y2="@chart.ZeroY" />
+                            <path class="history-area" d="@chart.AreaPath" />
+                            <polyline class="history-line" points="@chart.LinePoints" />
+                            @foreach (var hit in chart.Hits)
+                            {
+                                <rect class="history-hit" x="@hit.X" y="0" width="@hit.Width" height="100">
+                                    <title>@hit.Tooltip</title>
+                                </rect>
+                            }
+                        </svg>
+                        <div class="history-line-axis">
+                            @foreach (var label in chart.Labels)
+                            {
+                                <span class="history-line-tick @label.Anchor" style="left: @(label.Percent.ToString("0.##", CultureInfo.InvariantCulture))%">@label.Text</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </article>
+        }
+    }
+</div>
+
+@code {
+    private DateOnly _from = DefaultFrom();
+    private DateOnly _to = DefaultTo();
+    private DateOnly _appliedFrom = DefaultFrom();
+    private DateOnly _appliedTo = DefaultTo();
+    private PlaySeries? _series;
+    private PlayBucketGrain? _grain;
+    private bool _loading = true;
+    private string? _error;
+    private string? _loadedKey;
+    private string? _subjectKey;
+
+    private PlayBucketGrain ActiveGrain => _grain ?? _series?.Grain ?? PlaySeries.DefaultGrain(_from, _to);
+
+    [SupplyParameterFromQuery(Name = "kind")]
+    public string? KindToken { get; set; }
+
+    [SupplyParameterFromQuery(Name = "name")]
+    public string? SubjectName { get; set; }
+
+    [SupplyParameterFromQuery(Name = "artist")]
+    public string? SubjectArtist { get; set; }
+
+    [SupplyParameterFromQuery(Name = "from")]
+    public string? FromToken { get; set; }
+
+    [SupplyParameterFromQuery(Name = "to")]
+    public string? ToToken { get; set; }
+
+    private bool HasSubject =>
+        PlayHistoryLink.TryParseKind(KindToken, out _) && !string.IsNullOrWhiteSpace(SubjectName);
+
+    private string RangeLabel => $"{_appliedFrom:MMM d, yyyy} – {_appliedTo:MMM d, yyyy}";
+
+    private string SubjectSubtitle
+    {
+        get
+        {
+            if (!PlayHistoryLink.TryParseKind(KindToken, out var kind))
+                return "";
+
+            var kindLabel = kind switch
+            {
+                PlaySubjectKind.Track => "Track",
+                PlaySubjectKind.Album => "Album",
+                PlaySubjectKind.Artist => "Artist",
+                PlaySubjectKind.Genre => "Genre",
+                _ => ""
+            };
+
+            if (kind is PlaySubjectKind.Track or PlaySubjectKind.Album && !string.IsNullOrWhiteSpace(SubjectArtist))
+                return $"{kindLabel} · {SubjectArtist}";
+            return kindLabel;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{KindToken}\u001f{SubjectName}\u001f{SubjectArtist}\u001f{FromToken}\u001f{ToToken}";
+        if (key == _loadedKey)
+            return;
+
+        _loadedKey = key;
+        var subjectKey = $"{KindToken}\u001f{SubjectName}\u001f{SubjectArtist}";
+        if (subjectKey != _subjectKey)
+        {
+            _subjectKey = subjectKey;
+            _grain = null;
+        }
+        _from = ParseDateOr(FromToken, DefaultFrom());
+        _to = ParseDateOr(ToToken, DefaultTo());
+
+        if (!PlayHistoryLink.TryParseKind(KindToken, out var kind) || string.IsNullOrWhiteSpace(SubjectName))
+        {
+            _series = null;
+            _error = null;
+            _loading = false;
+            return;
+        }
+
+        _series = null;
+        await LoadAsync(kind);
+    }
+
+    private async Task Generate()
+    {
+        if (!PlayHistoryLink.TryParseKind(KindToken, out var kind) || string.IsNullOrWhiteSpace(SubjectName))
+            return;
+        await LoadAsync(kind);
+    }
+
+    private async Task SetGrain(PlayBucketGrain grain)
+    {
+        if (ActiveGrain == grain)
+            return;
+        if (!PlayHistoryLink.TryParseKind(KindToken, out var kind) || string.IsNullOrWhiteSpace(SubjectName))
+            return;
+
+        _grain = grain;
+        await LoadAsync(kind);
+    }
+
+    private async Task LoadAsync(PlaySubjectKind kind)
+    {
+        _error = null;
+        if (_from > _to)
+        {
+            _error = "The start date must be on or before the end date.";
+            _series = null;
+            _loading = false;
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            _series = await PlayLog.GetPlaySeriesAsync(kind, SubjectName!, SubjectArtist, _from, _to, _grain);
+            _appliedFrom = _from;
+            _appliedTo = _to;
+        }
+        catch (Exception)
+        {
+            _error = "Couldn't load play history for that range.";
+            _series = null;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static DateOnly DefaultFrom() => new(DateTime.Today.Year, 1, 1);
+
+    private static DateOnly DefaultTo() => DateOnly.FromDateTime(DateTime.Today);
+
+    private static DateOnly ParseDateOr(string? token, DateOnly fallback) =>
+        DateOnly.TryParseExact(token, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+            ? parsed
+            : fallback;
+
+    private static string GrainPhrase(PlayBucketGrain grain) => grain switch
+    {
+        PlayBucketGrain.Day => "day",
+        PlayBucketGrain.Week => "week",
+        PlayBucketGrain.Month => "month",
+        _ => "period"
+    };
+
+    private static string PlayLabel(int count) => count == 1 ? "1 play" : $"{count} plays";
+
+    private static string AxisLabel(PlayBucketGrain grain, PlayBucket bucket) => grain switch
+    {
+        PlayBucketGrain.Month => bucket.Start.ToString("MMM yyyy"),
+        _ => bucket.Start.ToString("MMM d")
+    };
+
+    private LineChart BuildChart(PlaySeries series)
+    {
+        const double yMax = 3;
+        const double yZero = 100;
+        var buckets = series.Buckets;
+        var count = buckets.Count;
+        var max = Math.Max(1, buckets.Count == 0 ? 1 : buckets.Max(b => b.PlayCount));
+
+        double X(int index) => count <= 1 ? 50 : index * 100d / (count - 1);
+        double Y(int plays) => yZero - plays / (double)max * (yZero - yMax);
+
+        var line = new List<string>(Math.Max(count, 2));
+        if (count == 0)
+        {
+            line.Add(Pt(0, Y(0)));
+            line.Add(Pt(100, Y(0)));
+        }
+        else if (count == 1)
+        {
+            var y = Y(buckets[0].PlayCount);
+            line.Add(Pt(0, y));
+            line.Add(Pt(100, y));
+        }
+        else
+        {
+            for (var i = 0; i < count; i++)
+                line.Add(Pt(X(i), Y(buckets[i].PlayCount)));
+        }
+
+        var area = $"M {line[0]} " + string.Join(" ", line.Skip(1).Select(p => $"L {p}")) + $" L {Num(count <= 1 ? 100 : X(count - 1))} {Num(yZero)} L {Num(count <= 1 ? 0 : X(0))} {Num(yZero)} Z";
+
+        var hits = new List<LineHit>(count);
+        for (var i = 0; i < count; i++)
+        {
+            double left;
+            double right;
+            if (count == 1)
+            {
+                left = 0;
+                right = 100;
+            }
+            else
+            {
+                left = i == 0 ? 0 : (X(i - 1) + X(i)) / 2;
+                right = i == count - 1 ? 100 : (X(i) + X(i + 1)) / 2;
+            }
+
+            hits.Add(new LineHit
+            {
+                X = Num(left),
+                Width = Num(Math.Max(0.01, right - left)),
+                Tooltip = $"{buckets[i].Label} – {PlayLabel(buckets[i].PlayCount)}"
+            });
+        }
+
+        var labelTarget = series.Grain == PlayBucketGrain.Month ? 5 : 6;
+        var labels = new List<LineLabel>();
+        if (count > 0)
+        {
+            var indexes = LabelIndexes(count, Math.Min(labelTarget, count));
+            for (var n = 0; n < indexes.Count; n++)
+            {
+                var index = indexes[n];
+                labels.Add(new LineLabel
+                {
+                    Percent = count == 1 ? 0 : X(index),
+                    Text = AxisLabel(series.Grain, buckets[index]),
+                    Anchor = n == 0 ? "start" : n == indexes.Count - 1 ? "end" : "middle"
+                });
+            }
+        }
+
+        var mid = max / 2d;
+        return new LineChart
+        {
+            Max = max,
+            MidLabel = mid % 1 == 0 ? mid.ToString("0") : mid.ToString("0.#"),
+            MaxY = Num(yMax),
+            MidY = Num((yMax + yZero) / 2),
+            ZeroY = Num(yZero),
+            LinePoints = string.Join(" ", line),
+            AreaPath = area,
+            Aria = $"{PlayLabel(series.TotalPlays)} by {GrainPhrase(series.Grain)} from {_appliedFrom:MMM d, yyyy} to {_appliedTo:MMM d, yyyy}",
+            Hits = hits,
+            Labels = labels
+        };
+    }
+
+    private static List<int> LabelIndexes(int count, int target)
+    {
+        if (count <= target)
+            return Enumerable.Range(0, count).ToList();
+
+        var indexes = new List<int>(target);
+        for (var i = 0; i < target; i++)
+        {
+            var index = (int)Math.Round(i * (count - 1) / (double)(target - 1));
+            if (indexes.Count == 0 || indexes[^1] != index)
+                indexes.Add(index);
+        }
+        return indexes;
+    }
+
+    private static string Pt(double x, double y) => $"{Num(x)},{Num(y)}";
+
+    private static string Num(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private sealed class LineChart
+    {
+        public int Max { get; init; }
+        public required string MidLabel { get; init; }
+        public required string MaxY { get; init; }
+        public required string MidY { get; init; }
+        public required string ZeroY { get; init; }
+        public required string LinePoints { get; init; }
+        public required string AreaPath { get; init; }
+        public required string Aria { get; init; }
+        public required List<LineHit> Hits { get; init; }
+        public required List<LineLabel> Labels { get; init; }
+    }
+
+    private sealed class LineHit
+    {
+        public required string X { get; init; }
+        public required string Width { get; init; }
+        public required string Tooltip { get; init; }
+    }
+
+    private sealed class LineLabel
+    {
+        public double Percent { get; init; }
+        public required string Text { get; init; }
+        public required string Anchor { get; init; }
+    }
+}
